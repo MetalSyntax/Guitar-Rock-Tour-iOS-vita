@@ -30,6 +30,7 @@
 extern void *__dynamic_cast(const void *, const void *, const void *, long); // libsupc++
 
 #include "darwin_printf.h"
+#include "gles.h"
 #include "hle.h"
 #include "imports.h"
 #include "log.h"
@@ -190,12 +191,16 @@ static FILE *d_fopen(const char *path, const char *mode) {
     }
     l_debug("fopen(%s, %s) -> %p", P, mode, f);
     if (f) {
+        if (mode[0] == 'r' && !strchr(mode, '+'))
+            setvbuf(f, NULL, _IOFBF, 32768);
         uint64_t now = sceKernelGetProcessTimeWide();
         if (io_close && t - io_close > IO_SLOW_US && io_logs < 30)
             io_logs++, l_info("carga: %u ms sin archivos antes de %s (fopen %u ms)", (unsigned)((t - io_close) / 1000), P,
                               (unsigned)((now - t) / 1000));
         io_f = f, io_t0 = now, io_reads = io_seeks = 0;
         snprintf(io_name, sizeof(io_name), "%s", P);
+        if (strstr(P, "oam_ingame.bar"))
+            gles_arm_ingame_trace();
         ui_loading_tick();
     }
     return f;

@@ -21,6 +21,7 @@
 
 #include "gles.h"
 #include "options.h"
+#include "input.h"
 #include "hle.h"
 #include "imports.h"
 #include "log.h"
@@ -89,8 +90,21 @@ static void *vbo_data(GLuint id) {
             return vbo_copy[i].data;
     return NULL;
 }
+static GLuint bound_buffer_for(GLenum target) {
+    if (target == GL_ARRAY_BUFFER)
+        return bound_array_buffer;
+    if (target == GL_ELEMENT_ARRAY_BUFFER)
+        return bound_element_buffer;
+    return 0;
+}
 static void g_glBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage) {
-    GLuint id = target == GL_ARRAY_BUFFER ? bound_array_buffer : bound_element_buffer;
+    GLuint id = bound_buffer_for(target);
+    if (!id || size <= 0) {
+        static int warn;
+        if (!id && warn++ < 10)
+            l_info("glBufferData(0x%X, %ld): sin VBO ligado, ignorado", target, (long)size);
+        return;
+    }
     int free_slot = -1;
     for (int i = 0; i < MAX_VBO; i++) {
         if (vbo_copy[i].id == id) {
@@ -100,40 +114,72 @@ static void g_glBufferData(GLenum target, GLsizeiptr size, const void *data, GLe
         if (free_slot < 0 && !vbo_copy[i].id)
             free_slot = i;
     }
-    if (gles_api == 1 && free_slot >= 0 && id) { // GLES2: sin GL_FIXED ni paleta, la copia solo gastaría RAM
-        vbo_copy[free_slot].id = id;
-        vbo_copy[free_slot].data = realloc(vbo_copy[free_slot].data, size);
-        vbo_copy[free_slot].size = size;
-        if (data)
-            memcpy(vbo_copy[free_slot].data, data, size);
+    if (gles_api == 1 && free_slot >= 0) { // GLES2: sin GL_FIXED ni paleta, la copia solo gastaría RAM
+        void *nb = realloc(vbo_copy[free_slot].data, (size_t)size);
+        if (nb) {
+            vbo_copy[free_slot].id = id;
+            vbo_copy[free_slot].data = nb;
+            vbo_copy[free_slot].size = (int)size;
+            if (data)
+                memcpy(nb, data, (size_t)size);
+        }
     }
     PROF(P_BUF, glBufferData(target, size, data, usage));
     prof_bytes += size;
 }
 static void g_glBufferSubData(GLenum target, GLintptr off, GLsizeiptr size, const void *data) {
-    GLuint id = target == GL_ARRAY_BUFFER ? bound_array_buffer : bound_element_buffer;
+    GLuint id = bound_buffer_for(target);
+    if (!id || off < 0 || size <= 0 || !data)
+        return;
     for (int i = 0; i < MAX_VBO; i++)
-        if (vbo_copy[i].id == id && off + size <= vbo_copy[i].size)
-            memcpy((uint8_t *)vbo_copy[i].data + off, data, size);
+        if (vbo_copy[i].id == id && vbo_copy[i].data && off + size <= vbo_copy[i].size)
+            memcpy((uint8_t *)vbo_copy[i].data + off, data, (size_t)size);
     PROF(P_BUF, glBufferSubData(target, off, size, data));
     prof_bytes += size;
 }
 static void g_glBindBuffer(GLenum target, GLuint id) {
     if (target == GL_ARRAY_BUFFER)
         bound_array_buffer = id;
-    else
+    else if (target == GL_ELEMENT_ARRAY_BUFFER)
         bound_element_buffer = id;
+    else
+        return;
     glBindBuffer(target, id);
 }
 static void g_glDeleteBuffers(GLsizei n, const GLuint *ids) {
-    for (int k = 0; k < n; k++)
+    if (n <= 0 || !ids)
+        return;
+    for (int k = 0; k < n; k++) {
+        if (ids[k] && ids[k] == bound_array_buffer)
+            bound_array_buffer = 0;
+        if (ids[k] && ids[k] == bound_element_buffer)
+            bound_element_buffer = 0;
         for (int i = 0; i < MAX_VBO; i++)
             if (vbo_copy[i].id == ids[k]) {
                 free(vbo_copy[i].data);
                 vbo_copy[i].data = NULL;
                 vbo_copy[i].id = 0;
             }
+    }
     glDeleteBuffers(n, ids);
+}
+static void *g_glMapBuffer(GLenum target, GLenum access) {
+    if (!bound_buffer_for(target))
+        return NULL;
+    return glMapBuffer(target, access);
+}
+static GLboolean g_glUnmapBuffer(GLenum target) {
+    if (!bound_buffer_for(target))
+        return GL_FALSE;
+    return glUnmapBuffer(target);
+}
+static void g_glGetBufferParameteriv(GLenum target, GLenum pname, GLint *params) {
+    if (!bound_buffer_for(target)) {
+        if (params)
+            *params = 0;
+        return;
+    }
+    glGetBufferParameteriv(target, pname, params);
 }
 
 static float *conv_buf[A_N];
@@ -242,13 +288,40 @@ static int skin(int lo, int hi);
 static void unskin(void);
 // ponytail: diagnóstico corrida 013 (INVALID_ENUM pendiente en cada draw): qué llamada lo genera. Quitar junto al trazado.
 static void chk(const char *fn, unsigned a, unsigned b) {
+#if PORT_GL_DIAG
     static int n;
     GLenum e = glGetError();
     if (e && n++ < 40)
         l_info("GLERR %s(0x%X, 0x%X) -> 0x%X", fn, a, b, e);
+#else
+    (void)fn; (void)a; (void)b;
+#endif
 }
-static void e_glTexParameteri(GLenum t, GLenum p, GLint v) { glTexParameteri(t, p, v); chk("glTexParameteri", p, v); }
-static void e_glPixelStorei(GLenum p, GLint v) { glPixelStorei(p, v); chk("glPixelStorei", p, v); }
+#define MAX_TEX_INFO 4096
+static struct {
+    GLint w, h, ifmt, fmt, ty, minf, magf, ws, wt;
+    uint32_t px_center;
+    uint8_t max_a, kind;
+} tex_info[MAX_TEX_INFO];
+static void e_glTexParameteri(GLenum t, GLenum p, GLint v) {
+    if (t == GL_TEXTURE_2D) {
+        GLint tid = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &tid);
+        if (tid > 0 && tid < MAX_TEX_INFO) {
+            if (p == GL_TEXTURE_MIN_FILTER) tex_info[tid].minf = v;
+            else if (p == GL_TEXTURE_MAG_FILTER) tex_info[tid].magf = v;
+            else if (p == GL_TEXTURE_WRAP_S) tex_info[tid].ws = v;
+            else if (p == GL_TEXTURE_WRAP_T) tex_info[tid].wt = v;
+        }
+    }
+    glTexParameteri(t, p, v); chk("glTexParameteri", p, v);
+}
+static void e_glPixelStorei(GLenum p, GLint v) {
+    if (p == 0x0CF5 || p == 0x0D05) // GL_UNPACK_ALIGNMENT / GL_PACK_ALIGNMENT: vitaGL da GL_INVALID_ENUM (rompe PVRTC)
+        return;
+    glPixelStorei(p, v);
+    chk("glPixelStorei", p, v);
+}
 static void e_glBlendFunc(GLenum a, GLenum b) { glBlendFunc(a, b); chk("glBlendFunc", a, b); }
 static void e_glAlphaFunc(GLenum a, GLfloat r) { glAlphaFunc(a, r); chk("glAlphaFunc", a, 0); }
 static void e_glDepthFunc(GLenum a) {
@@ -293,6 +366,12 @@ static void e_glActiveTexture(GLenum t) { server_unit = (t - GL_TEXTURE0) & 1; g
 
 // ponytail: trazado de UN frame (corrida 011: pantalla entera blanca con alfa 0). Quitar al verse bien.
 static int trace_frame, trace_n, trace_max = 40;
+static int ingame_trace_at = -1, ingame_trace_left = 0;
+static int tex_logs = 400, tex_errs;
+void gles_arm_ingame_trace(void) {
+    ingame_trace_at = 120;
+    ingame_trace_left = 4;
+}
 // Trazado del primer frame 3D (primer draw con luces y proyección en perspectiva; el menú de Real Soccer activa
 // GL_LIGHTING sin dibujar 3D) y de 2 más (+150, +300), con matrices completas y captura frame_lit_N.tga del FBO
 // al terminar (Real Soccer, corridas 013-015: partido negro).
@@ -307,10 +386,12 @@ static void lit_check(void) {
         l_info("TRACE primer draw 3D (P %.3f %.3f %.3f)", p[0], p[5], p[10]);
     }
 }
+void ui_loading_tick(void);
 static void trace_draw(const char *fn, GLenum mode, int count, int first) {
     lit_check();
     if (!trace_frame || trace_n++ > trace_max)
         return;
+    ui_loading_tick();
     GLenum err0 = glGetError(); // antes de nuestras consultas
     const array_ptr *v = &arr[A_VTX];
     float f[3] = {0};
@@ -360,6 +441,25 @@ static void trace_draw(const char *fn, GLenum mode, int count, int first) {
            glIsEnabled(GL_ALPHA_TEST), glIsEnabled(GL_DEPTH_TEST), glIsEnabled(GL_CULL_FACE), glIsEnabled(GL_LIGHTING),
            color[0] / 65536.0f, color[1] / 65536.0f, color[2] / 65536.0f, color[3] / 65536.0f, pm[0], pm[5], pm[10],
            pm[12], mv[0], mv[5], mv[12], mv[13], err0);
+    if (v->size == 2 && v->type == GL_FLOAT && count == 4 && base) {
+        int vst = v->stride ? v->stride / 4 : 2;
+        int tst = arr[A_TC0].stride ? arr[A_TC0].stride / 4 : 2;
+        const float *vf = (const float *)base + first * vst;
+        const void *tbase = arr[A_TC0].vbo ? (const uint8_t *)vbo_data(arr[A_TC0].vbo) + (uintptr_t)arr[A_TC0].ptr : arr[A_TC0].ptr;
+        const float *tf = tbase ? (const float *)tbase + first * tst : NULL;
+        if (tf && arr[A_TC0].type == GL_FLOAT) {
+            if (tex > 0 && tex < MAX_TEX_INFO)
+                l_info("TRACE   quad v(%.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f) uv(%.3f,%.3f %.3f,%.3f %.3f,%.3f %.3f,%.3f) col_on=%d | texinfo %dx%d ifmt 0x%X fmt 0x%X ty 0x%X k%d min 0x%X mag 0x%X px 0x%08X maxA %u",
+                       vf[0], vf[1], vf[vst], vf[vst+1], vf[2*vst], vf[2*vst+1], vf[3*vst], vf[3*vst+1],
+                       tf[0], tf[1], tf[tst], tf[tst+1], tf[2*tst], tf[2*tst+1], tf[3*tst], tf[3*tst+1], cl_on[A_COL],
+                       tex_info[tex].w, tex_info[tex].h, tex_info[tex].ifmt, tex_info[tex].fmt, tex_info[tex].ty,
+                       tex_info[tex].kind, tex_info[tex].minf, tex_info[tex].magf, tex_info[tex].px_center, tex_info[tex].max_a);
+            else
+                l_info("TRACE   quad v(%.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f) uv(%.3f,%.3f %.3f,%.3f %.3f,%.3f %.3f,%.3f) col_on=%d",
+                       vf[0], vf[1], vf[vst], vf[vst+1], vf[2*vst], vf[2*vst+1], vf[3*vst], vf[3*vst+1],
+                       tf[0], tf[1], tf[tst], tf[tst+1], tf[2*tst], tf[2*tst+1], tf[3*tst], tf[3*tst+1], cl_on[A_COL]);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- controles en pantalla ocultos
@@ -587,12 +687,12 @@ static void g_glTexEnvxv(GLenum target, GLenum pname, const GLfixed *v) {
         g_glTexEnvx(target, pname, v[0]);
     }
 }
-static void g_glTexParameterx(GLenum target, GLenum pname, GLfixed v) { glTexParameteri(target, pname, v); }
+static void g_glTexParameterx(GLenum target, GLenum pname, GLfixed v) { e_glTexParameteri(target, pname, v); }
 static void g_glTexParameterf(GLenum target, GLenum pname, GLfloat v) {
     if (pname == GL_TEXTURE_MAX_ANISOTROPY_EXT)
         glTexParameterf(target, pname, v);
     else
-        glTexParameteri(target, pname, (GLint)v);
+        e_glTexParameteri(target, pname, (GLint)v);
 }
 static void g_glLightModelx(GLenum pname, GLfixed v) { glLightModelxv(pname, &v); }
 static void g_glLightModelf(GLenum pname, GLfloat v) { glLightModelfv(pname, &v); }
@@ -704,11 +804,11 @@ static void g_glScalef(GLfloat x, GLfloat y, GLfloat z) {
 }
 static void g_glScalex(GLfixed x, GLfixed y, GLfixed z) { g_glScalef(x / 65536.0f, y / 65536.0f, z / 65536.0f); }
 static void g_glRotatef(GLfloat a, GLfloat x, GLfloat y, GLfloat z) {
+    float l = sqrtf(x * x + y * y + z * z);
+    if (l == 0.0f || a == 0.0f || !isfinite(a) || !isfinite(l))
+        return;
     if (!palette_mode)
         return glRotatef(a, x, y, z);
-    float l = sqrtf(x * x + y * y + z * z);
-    if (l == 0)
-        return;
     x /= l, y /= l, z /= l;
     float c = cosf(a * 3.14159265f / 180), s_ = sinf(a * 3.14159265f / 180), k = 1 - c;
     const float t[16] = {x * x * k + c,     y * x * k + z * s_, x * z * k - y * s_, 0, x * y * k - z * s_, y * y * k + c,
@@ -873,6 +973,8 @@ static void g_glEnable(GLenum cap) {
         palette_on = 1;
         return;
     }
+    if (cap == GL_VERTEX_ARRAY || cap == GL_NORMAL_ARRAY || cap == GL_COLOR_ARRAY || cap == GL_TEXTURE_COORD_ARRAY)
+        return;
     glEnable(cap);
     chk("glEnable", cap, 0);
 }
@@ -881,6 +983,8 @@ static void g_glDisable(GLenum cap) {
         palette_on = 0;
         return;
     }
+    if (cap == GL_VERTEX_ARRAY || cap == GL_NORMAL_ARRAY || cap == GL_COLOR_ARRAY || cap == GL_TEXTURE_COORD_ARRAY)
+        return;
     glDisable(cap);
     chk("glDisable", cap, 0);
 }
@@ -1131,14 +1235,11 @@ void gles_set_size(int w, int h) {
 }
 
 void gles_init(void) {
-    vglUseTripleBuffering(GL_FALSE);
+    vglUseTripleBuffering(GL_TRUE);
     options_load(); // MSAA se fija acá (vitaGL lo aplica a la pantalla y a todos los FBO)
-    // La caché de vitaGL se indexa por el GLSL original: al cambiar los bindings de varyings (abajo) hay que cambiar
-    // de carpeta o reusa los GXP viejos. Subir el sufijo cada vez que cambien los vglAddSemanticBinding*.
-    // sem2: sin hints de COLOR (el shader del auto se reescribe en g_glShaderSource); los GXP de sem1 traen otros
-    // bindings y mezclarlos con shaders nuevos desalinea varyings.
-    vglSetShaderCachePath("ux0:data/shader_cache/PSVAUDIRS-sem2");
+    vglSetShaderCachePath("ux0:data/shader_cache/" PORT_SLUG "-sem2");
     vglInitExtended(0, SCR_W, SCR_H, GLES_POOL_MB * 1024 * 1024, options_msaa_mode());
+    vglWaitVblankStart(opt_vsync ? GL_TRUE : GL_FALSE);
     gles_set_size(fb_w, fb_h);
 }
 
@@ -1147,7 +1248,7 @@ void gles_init(void) {
 int port_rotation = PORT_ROTATION; // options.c la cambia (menú SELECT+START) y la guarda en options.txt
 extern int ui_status_portrait(void);
 // ponytail: retrato según la barra de estado; si otro juego la pone en retrato y dibuja girado, condicionar por juego.
-int gles_rotation(void) { return fb_w > fb_h || ui_status_portrait() ? 0 : port_rotation; }
+int gles_rotation(void) { return fb_w > fb_h ? 0 : port_rotation; }
 
 // Rectángulo destino en pantalla (para input.c: mismo mapeo inverso).
 void gles_dest_rect(int *x, int *y, int *w, int *h) {
@@ -1166,23 +1267,83 @@ void gles_dest_rect(int *x, int *y, int *w, int *h) {
 // ---------------------------------------------------------------- diagnóstico (pantalla blanca, corrida 010)
 // Primeras subidas de textura con su glGetError, y captura del FBO del juego a LOGS_PATH/frame_N.tga.
 // ponytail: quitar cuando la imagen se vea bien.
-static int tex_logs;
+void ui_loading_tick(void);
+static void record_tex_sample(GLint tid, GLsizei w, GLsizei h, GLenum fmt, GLenum ty, const void *px) {
+    if (!px || w <= 0 || h <= 0 || tid <= 0 || tid >= MAX_TEX_INFO)
+        return;
+    if (fmt == GL_RGBA && ty == GL_UNSIGNED_BYTE) {
+        const uint8_t *p = (const uint8_t *)px;
+        int cidx = ((h / 2) * w + (w / 2)) * 4;
+        tex_info[tid].px_center = p[cidx] | (p[cidx + 1] << 8) | (p[cidx + 2] << 16) | (p[cidx + 3] << 24);
+        uint8_t ma = 0;
+        int total = w * h;
+        int step = total > 64 ? total / 64 : 1;
+        for (int i = 0; i < total; i += step)
+            if (p[i * 4 + 3] > ma)
+                ma = p[i * 4 + 3];
+        tex_info[tid].max_a = ma;
+    } else if ((fmt == GL_RGBA && ty == 0x8033) || (fmt == GL_RGBA && ty == 0x8034)) {
+        const uint16_t *p = (const uint16_t *)px;
+        tex_info[tid].px_center = p[(h / 2) * w + (w / 2)];
+    }
+}
 static void g_glTexImage2D(GLenum t, GLint lv, GLint ifmt, GLsizei w, GLsizei h, GLint b, GLenum fmt, GLenum ty,
                            const void *px) {
     PROF(P_TEX, glTexImage2D(t, lv, ifmt, w, h, b, fmt, ty, px));
-    if (lv == 0 && tex_logs < 400) { // solo nivel 0: alcanza para ver las texturas del auto (cargan tarde)
+    ui_loading_tick();
+#if PORT_GL_DIAG
+    if (lv == 0 && t == GL_TEXTURE_2D) {
+        GLint tid = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &tid);
+        if (tid > 0 && tid < MAX_TEX_INFO) {
+            tex_info[tid].w = w; tex_info[tid].h = h;
+            tex_info[tid].ifmt = ifmt; tex_info[tid].fmt = fmt; tex_info[tid].ty = ty;
+            tex_info[tid].kind = 1;
+            record_tex_sample(tid, w, h, fmt, ty, px);
+        }
+    }
+    GLenum err = (lv == 0 && (tex_logs < 400 || tex_errs < 50)) ? glGetError() : 0;
+    if (lv == 0 && (tex_logs < 400 || (err && tex_errs++ < 50))) {
         tex_logs++;
         l_info("glTexImage2D lv%d %dx%d ifmt 0x%X fmt 0x%X type 0x%X px %p -> err 0x%X", lv, w, h, ifmt, fmt, ty, px,
-               glGetError());
+               err);
     }
+#endif
 }
-static void g_glCompressedTexImage2D(GLenum t, GLint lv, GLenum ifmt, GLsizei w, GLsizei h, GLint b, GLsizei sz,
+static void g_glTexSubImage2D(GLenum t, GLint lv, GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum ty,
+                              const void *px) {
+    PROF(P_TEX, glTexSubImage2D(t, lv, x, y, w, h, fmt, ty, px));
+#if PORT_GL_DIAG
+    if (lv == 0 && t == GL_TEXTURE_2D) {
+        GLint tid = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &tid);
+        if (tid > 0 && tid < MAX_TEX_INFO) {
+            tex_info[tid].fmt = fmt; tex_info[tid].ty = ty;
+            tex_info[tid].kind = 3;
+            record_tex_sample(tid, w, h, fmt, ty, px);
+        }
+    }
+#endif
+}
+static void g_glCompressedTexImage2D(GLenum t, GLint lv, GLint ifmt, GLsizei w, GLsizei h, GLint b, GLsizei sz,
                                      const void *px) {
     PROF(P_TEX, glCompressedTexImage2D(t, lv, ifmt, w, h, b, sz, px));
-    if (lv == 0 && tex_logs < 400) { // solo nivel 0: alcanza para ver las texturas del auto (cargan tarde)
-        tex_logs++;
-        l_info("glCompressedTexImage2D lv%d %dx%d ifmt 0x%X size %d -> err 0x%X", lv, w, h, ifmt, sz, glGetError());
+    ui_loading_tick();
+#if PORT_GL_DIAG
+    if (lv == 0 && t == GL_TEXTURE_2D) {
+        GLint tid = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &tid);
+        if (tid > 0 && tid < MAX_TEX_INFO) {
+            tex_info[tid].w = w; tex_info[tid].h = h;
+            tex_info[tid].ifmt = ifmt; tex_info[tid].kind = 2;
+        }
     }
+    GLenum err = (lv == 0 && (tex_logs < 400 || tex_errs < 50)) ? glGetError() : 0;
+    if (lv == 0 && (tex_logs < 400 || (err && tex_errs++ < 50))) {
+        tex_logs++;
+        l_info("glCompressedTexImage2D lv%d %dx%d ifmt 0x%X size %d -> err 0x%X", lv, w, h, ifmt, sz, err);
+    }
+#endif
 }
 static void dump_frame(int lit) {
     if (!PORT_GL_DIAG)
@@ -1287,22 +1448,87 @@ static void draw_screen(void) {
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
+// Guía visual en pantalla para los botones mapeados en controls.txt (toggleable en START+SELECT).
+static void draw_button_guide(void) {
+    if (!opt_btn_guide || !input_bind_count())
+        return;
+    int dx, dy, dw, dh;
+    gles_dest_rect(&dx, &dy, &dw, &dh);
+    int rot = gles_rotation();
+    glDisable(GL_TEXTURE_2D);
+    glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    static const float fret_rgb[4][3] = {
+        {0.15f, 0.90f, 0.25f}, // Green
+        {0.95f, 0.20f, 0.20f}, // Red
+        {0.95f, 0.85f, 0.15f}, // Yellow
+        {0.20f, 0.55f, 1.00f}, // Blue
+    };
+    static const float pause_rgb[3] = {0.80f, 0.80f, 0.80f};
+    static const float star_rgb[3] = {0.20f, 0.90f, 1.00f};
+    int n = input_bind_count();
+    for (int i = 0; i < n; i++) {
+        float bx, by;
+        const char *btn = NULL, *lbl = NULL;
+        int pressed = 0;
+        if (!input_get_bind(i, &bx, &by, &btn, &lbl, &pressed))
+            continue;
+        float vx = bx / (float)fb_w, vy = by / (float)fb_h;
+        float nx = rot == 1 ? vy : rot == 2 ? 1.0f - vy : vx;
+        float ny = rot == 1 ? 1.0f - vx : rot == 2 ? vx : vy;
+        float sx = dx + nx * dw;
+        float sy = dy + ny * dh;
+        float rx = (by > 350.0f) ? 26.0f : 18.0f;
+        float ry = (by > 350.0f) ? 18.0f : 14.0f;
+        if (rot) { float tmp = rx; rx = ry; ry = tmp; }
+        const float *rgb = (i < 4) ? fret_rgb[i] : (by < 120.0f && bx > 270.0f) ? pause_rgb : star_rgb;
+        // Borde exterior visible
+        glColor4f(rgb[0], rgb[1], rgb[2], pressed ? 0.95f : 0.75f);
+        const float bq[] = {sx - rx - 2, sy - ry - 2, sx + rx + 2, sy - ry - 2, sx - rx - 2, sy + ry + 2, sx + rx + 2, sy + ry + 2};
+        glVertexPointer(2, GL_FLOAT, 0, bq);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        // Relleno interior
+        glColor4f(rgb[0], rgb[1], rgb[2], pressed ? 0.70f : 0.25f);
+        const float q[] = {sx - rx, sy - ry, sx + rx, sy - ry, sx - rx, sy + ry, sx + rx, sy + ry};
+        glVertexPointer(2, GL_FLOAT, 0, q);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+    glDisable(GL_BLEND);
+    glColor4f(1, 1, 1, 1);
+    glEnable(GL_TEXTURE_2D);
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+}
+
 void gles_present(void) {
-    static int presents, lit_at;
+    last_race = race_frame, race_frame = 0;
+#if PORT_GL_DIAG
+    static int presents, lit_at, notes_traced, notes_cd;
+    static uint32_t prev_draws;
+    uint32_t frame_draws = draw_calls - prev_draws;
+    prev_draws = draw_calls;
     dump_frame(trace_frame && lit_state > 1);
     if (trace_frame)
         l_info("TRACE fin del frame (%d draws)", trace_n), trace_frame = 0;
-    last_race = race_frame, race_frame = 0;
     if (lit_state == 1 || ((lit_state == 2 || lit_state == 3) && presents == lit_at + 150)) { // traza el siguiente
         lit_at = presents, lit_state++, lit_full = 0;
         trace_frame = 1, trace_n = 0, trace_max = 120, l_info("TRACE inicio del frame 3D %d", presents + 1);
     }
-    if (++presents == 450 * PORT_GL_DIAG // ~33 s a 14 fps: ya en el menú
-#if PORT_TRACE_EVERY
-        || (presents > 450 && presents % PORT_TRACE_EVERY == 0 && presents <= 450 + 8 * PORT_TRACE_EVERY)
+    ++presents;
+    if (notes_cd > 0)
+        notes_cd--;
+    if (presents > 1000 && frame_draws >= 38 && notes_traced < 3 && notes_cd == 0) {
+        trace_frame = 1, trace_n = 0, trace_max = 100;
+        l_info("TRACE inicio del frame notas %d (prev_draws=%u)", presents, (unsigned)frame_draws);
+        notes_traced++;
+        notes_cd = 90;
+    } else if (ingame_trace_left > 0 && --ingame_trace_at <= 0) {
+        trace_frame = 1, trace_n = 0, trace_max = 80;
+        l_info("TRACE inicio del frame ingame %d", presents);
+        ingame_trace_left--;
+        ingame_trace_at = 120;
+    }
 #endif
-    )
-        trace_frame = 1, trace_n = 0, l_info("TRACE inicio del frame %d", presents);
     static const GLenum caps[] = {GL_BLEND, GL_ALPHA_TEST, GL_SCISSOR_TEST, GL_DEPTH_TEST, GL_CULL_FACE, GL_FOG,
                                   GL_LIGHTING, GL_TEXTURE_2D};
     enum { NCAPS = sizeof(caps) / sizeof(caps[0]) };
@@ -1634,7 +1860,7 @@ const import_entry gles_imports[] = {
     F(glMultMatrixx, g_glMultMatrixx), D(glNormal3f), D(glOrthof), D(glOrthox), F(glPixelStorei, e_glPixelStorei), D(glPointSize), D(glPolygonOffset),
     F(glPopMatrix, g_glPopMatrix), F(glPushMatrix, g_glPushMatrix), D(glReadPixels), F(glRotatef, g_glRotatef), F(glRotatex, g_glRotatex), F(glScalef, g_glScalef),
     F(glScalex, g_glScalex), D(glScissor), D(glShadeModel), D(glStencilFunc), D(glStencilMask), D(glStencilOp), F(glTexImage2D, g_glTexImage2D),
-    F(glTexParameteri, e_glTexParameteri), D(glTexParameteriv), D(glTexSubImage2D), F(glTranslatef, g_glTranslatef),
+    F(glTexParameteri, e_glTexParameteri), D(glTexParameteriv), F(glTexSubImage2D, g_glTexSubImage2D), F(glTranslatef, g_glTranslatef),
     F(glTranslatex, g_glTranslatex), F(glViewport, t_glViewport), D(glBlendEquation), F(glTexEnvfv, e_glTexEnvfv), 
     F(glDeleteRenderbuffers, g_glNoop), // nombres propios: borrar el id en vitaGL podía llevarse scr_depth
     // GLES2 (Gangstar Rio, Six Guns): FBOs core = las mismas variantes OES (mismos enums); shaders/uniforms directos a
@@ -1650,7 +1876,7 @@ const import_entry gles_imports[] = {
     F(glResolveMultisampleFramebufferAPPLE, g_glNoop), F(glDiscardFramebufferEXT, g_glNoop), F(glInvalidateFramebuffer, g_glNoop),
     F(glBlitFramebuffer, g_glNoop), // solo lo usan para resolver MSAA: sin MSAA el FBO multisample ya es la pantalla
     F(glBlendColor, g_glNoop), F(glSampleCoverage, g_glNoop), F(glReleaseShaderCompiler, g_glNoop),
-    F(glCompressedTexSubImage2D, g_glCompressedTexSubImage2D), F(glMapBufferOES, glMapBuffer), F(glUnmapBufferOES, glUnmapBuffer),
+    F(glCompressedTexSubImage2D, g_glCompressedTexSubImage2D), F(glMapBufferOES, g_glMapBuffer), F(glUnmapBufferOES, g_glUnmapBuffer),
     D(glCreateShader), F(glShaderSource, g_glShaderSource), F(glCompileShader, g_glCompileShader), D(glDeleteShader), D(glGetShaderiv),
     D(glGetShaderInfoLog), D(glGetShaderSource), D(glCreateProgram), D(glAttachShader), D(glBindAttribLocation),
     F(glLinkProgram, g_glLinkProgram), F(glUseProgram, g_glUseProgram), D(glGetProgramiv), D(glGetProgramInfoLog), F(glValidateProgram, g_glNoop),
@@ -1661,7 +1887,7 @@ const import_entry gles_imports[] = {
     D(glVertexAttrib2f), D(glVertexAttrib3f), D(glVertexAttrib4fv), D(glStencilOpSeparate), D(glStencilFuncSeparate),
     D(glStencilMaskSeparate), D(glBlendEquationSeparate), D(glBlendFuncSeparate), D(glIsProgram),
     D(glGetVertexAttribfv), D(glGetVertexAttribiv),
-    D(glGetBufferParameteriv),
+    F(glGetBufferParameteriv, g_glGetBufferParameteriv),
     F(glColor4x, g_glColor4x), F(glColor4f, g_glColor4f), F(glColor4ub, g_glColor4ub), F(glTexEnvi, g_glTexEnvi),
     F(glTexEnvf, g_glTexEnvf), F(glTexEnvx, g_glTexEnvx), F(glTexEnvxv, g_glTexEnvxv),
     F(glTexParameterx, g_glTexParameterx), F(glTexParameterf, g_glTexParameterf), F(glLightModelx, g_glLightModelx),

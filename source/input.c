@@ -3,10 +3,10 @@
 // La pantalla muestra el drawable girado/escalado (gles_present); acá se hace el mapeo inverso:
 // punto de pantalla -> normalizado en el rectángulo destino -> coordenadas de la vista de iOS.
 // Botones: cada uno "toca" un punto configurable en ux0:data/<slug>/controls.txt, en coordenadas
-// lógicas de lo que se ve (p. ej. 480x320 para un juego apaisado):
-//     CROSS 420 260
-//     RTRIGGER 440 160
-// Se edita por FTP sin recompilar. SELECT+START abre el menú de opciones (filtro, MSAA, rotación).
+// lógicas de lo que se ve (p. ej. 320x480 vertical o 480x320 apaisado):
+//     LEFT 40 445 Fret 1 (Green)
+//     DOWN 120 445 Fret 2 (Red)
+// Se edita por FTP sin recompilar. SELECT+START abre el menú de opciones (filtro, MSAA, rotación, FPS, guía).
 #include <psp2/ctrl.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/touch.h>
@@ -19,12 +19,12 @@
 #include "options.h"
 #include "log.h"
 
-#define FINGERS 6
-#define BTN_FINGER0 2 // los botones usan dedos virtuales 2..9 (los reales, 0..1); uikit.c MAX_TOUCH = 11
+#define MAX_REAL_FINGERS 4
+#define BTN_FINGER0 MAX_REAL_FINGERS // botones usan dedos virtuales 4..11; uikit.c MAX_TOUCH = 14
 
 static struct {
     int id, down;
-} fingers[2];
+} fingers[MAX_REAL_FINGERS];
 // Cuadrantes del táctil trasero como botones (como Zenonia 2 / Inotia 4), en bits que SceCtrl no usa.
 #define REAR_TL 0x10000000u
 #define REAR_TR 0x20000000u
@@ -89,6 +89,21 @@ const char *input_bind_label(int i) {
 }
 const char *input_bind_button(int i) { return names[binds[i].name].name; }
 void input_bind_cycle(int i, int d) { binds[i].name = (binds[i].name + d + NNAMES) % NNAMES; }
+int input_get_bind(int i, float *x, float *y, const char **btn, const char **label, int *pressed) {
+    if (i < 0 || i >= nbinds)
+        return 0;
+    if (x)
+        *x = binds[i].x;
+    if (y)
+        *y = binds[i].y;
+    if (btn)
+        *btn = names[binds[i].name].name;
+    if (label)
+        *label = input_bind_label(i);
+    if (pressed)
+        *pressed = (prev_buttons & names[binds[i].name].mask) != 0;
+    return 1;
+}
 
 void input_save_controls(void) {
     if (!nbinds && pad_r <= 0)
@@ -96,7 +111,7 @@ void input_save_controls(void) {
     FILE *f = fopen(DATA_PATH "controls.txt", "w");
     if (!f)
         return;
-    fprintf(f, "# Botón x y acción (coordenadas de lo que se ve, 480x320 apaisado). Se remapea con SELECT+START.\n"
+    fprintf(f, "# Botón x y acción (coordenadas de lo que se ve, 320x480 vertical). Se remapea con SELECT+START.\n"
                "# Botones: CROSS CIRCLE SQUARE TRIANGLE LTRIGGER RTRIGGER START SELECT UP DOWN LEFT RIGHT\n"
                "# REAR_TL REAR_TR REAR_BL REAR_BR = cuadrantes del táctil trasero. START y SELECT tocan al soltar.\n");
     if (pad_r > 0)
@@ -152,8 +167,7 @@ void input_poll(void) {
     SceTouchData t;
     if (sceTouchPeek(SCE_TOUCH_PORT_FRONT, &t, 1) < 1)
         t.reportNum = 0;
-    // dos dedos como máximo (los juegos de 2009 rara vez usan más)
-    for (int k = 0; k < 2; k++) {
+    for (int k = 0; k < MAX_REAL_FINGERS; k++) {
         int found = -1;
         for (int i = 0; i < (int)t.reportNum; i++)
             if (fingers[k].down && t.report[i].id == fingers[k].id)
@@ -163,16 +177,16 @@ void input_poll(void) {
             ui_touch_event(k, 3, -1, -1);
         }
     }
-    for (int i = 0; i < (int)t.reportNum && i < 2; i++) {
+    for (int i = 0; i < (int)t.reportNum && i < MAX_REAL_FINGERS; i++) {
         float vx, vy;
         if (!screen_to_view(t.report[i].x / 2, t.report[i].y / 2, &vx, &vy))
             continue;
         int k = -1;
-        for (int j = 0; j < 2; j++)
+        for (int j = 0; j < MAX_REAL_FINGERS; j++)
             if (fingers[j].down && fingers[j].id == t.report[i].id)
                 k = j;
         if (k < 0) {
-            for (int j = 0; j < 2 && k < 0; j++)
+            for (int j = 0; j < MAX_REAL_FINGERS && k < 0; j++)
                 if (!fingers[j].down)
                     k = j;
             if (k < 0)
@@ -211,9 +225,8 @@ void input_poll(void) {
         stick_x = !!(b & SCE_CTRL_RIGHT) - !!(b & SCE_CTRL_LEFT);
     for (int i = 0; i < nbinds; i++) {
         uint32_t mask = names[binds[i].name].mask;
-        float lw, lh, vx, vy;
-        logical_size(&lw, &lh);
-        to_view(binds[i].x / lw, binds[i].y / lh, &vx, &vy);
+        // controls.txt está en coordenadas nativas de la vista (320x480); así funcionan en cualquier rotación.
+        float vx = binds[i].x, vy = binds[i].y;
         if (tap_up & (1u << i)) {
             tap_up &= ~(1u << i);
             ui_touch_event(BTN_FINGER0 + i, 3, vx, vy);

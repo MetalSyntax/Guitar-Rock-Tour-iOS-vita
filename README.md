@@ -12,13 +12,13 @@
   <img src="https://img.shields.io/badge/Origin-iOS-000000.svg?style=flat-square&logo=apple" alt="Origin" />
   <img src="https://img.shields.io/badge/Title%20ID-PSVGRT001-ff69b4.svg?style=flat-square" alt="Title ID" />
   <img src="https://img.shields.io/badge/Engine-Gameloft%20C%2B%2B%20%28in--house%29-brightgreen.svg?style=flat-square" alt="Engine" />
-  <img src="https://img.shields.io/badge/Renderer-vitaGL%20%28GLES%201.1%2F2.0%29-orange.svg?style=flat-square" alt="Renderer" />
-  <img src="https://img.shields.io/badge/Status-Untested%20on%20console-lightgrey.svg?style=flat-square" alt="Status" />
+  <img src="https://img.shields.io/badge/Renderer-vitaGL%20%28GLES%201.1%29-orange.svg?style=flat-square" alt="Renderer" />
+  <img src="https://img.shields.io/badge/Status-Playable%20%28beta%20v0.1%29-brightgreen.svg?style=flat-square" alt="Status" />
 </p>
 
 <p align="center">
   <a href="#-description">Description</a> •
-  <a href="#-features">Features</a> •
+  <a href="#-status--playability">Status & Playability</a> •
   <a href="#-controls">Controls</a> •
   <a href="#-installation">Installation</a> •
   <a href="#-known-issues">Known Issues</a> •
@@ -30,31 +30,25 @@
 
 ## 📖 Description
 
-An unofficial, native **iOS-to-PS Vita wrapper port** of *Guitar Rock Tour* (iOS v1.3.7, originally developed by **Gameloft**), a rhythm game. There is no `.so` here: the game's 32-bit ARMv6 Mach-O executable (`GuitarRockTour`, from the 1.3.7 IPA, `cryptid 0`) is loaded by the port's own **Mach-O loader** at a fixed base (`MACHO_SLIDE = 0x98000000`), with its own Objective-C runtime. The Apple frameworks it uses are replaced by native implementations on top of **vitaGL**, OpenAL and the Vita system libraries.
+An unofficial, native **iOS-to-PS Vita wrapper port** of *Guitar Rock Tour* (iOS v1.3.7, originally developed by **Gameloft**). There is no Android `.so` and no JNI here: this port ships its own **Mach-O loader** and **Objective-C runtime** that map the official 32-bit ARMv6 iOS executable (`GuitarRockTour`, from the decrypted 1.3.7 IPA) into PS Vita RAM at `MACHO_SLIDE = 0x98000000` and replace the Apple frameworks it uses (Foundation, UIKit, OpenGL ES, OpenAL, MediaPlayer) with native implementations on top of **vitaGL**, **OpenAL**, **sceAvPlayer**, and the Vita system libraries.
 
-The game uses Gameloft's own C++ engine. The app starts without a MainWindow nib: `UIApplicationMain` is given the delegate class `Framework`, which builds its own window and the `ScreenView` (GL view). The game's `.bar` packs (LZMA) and PowerVR PVRTC textures are read directly from the bundle.
-
-### 🔧 Technical notes
-
-- **Loader and runtime**: the same iOS runtime as the other iOS-to-Vita ports (synced from a master copy with `tools/sync_runtime.sh`), with the game-specific files in `source/port_config.h` and `source/patch.c`.
-- **Rebase data**: `tools/ios_prep.py` generates `rebase.bin` (12069 words) and `binds.bin` (690 import slots, 278 symbols) from the decrypted executable.
-- **Audio**: the 113 `.ogg` files shipped in the bundle are played through OpenAL.
-- **Video**: `Splash.mp4` plays through `MPMoviePlayerController` → `movie.c` (sceAvPlayer), and can be skipped.
-- **Controls**: the game is touch-driven (fret buttons and strum). The port maps Vita buttons to screen positions with `controls.txt`; the accelerometer is the left stick.
-- **Rotation**: the port defaults to landscape (drawable rotation `1`) because `Info.plist` declares no orientation. Verify this on console.
+The game runs on Gameloft's in-house C++ engine (`Framework` app delegate and `ScreenView` GL view, reading `.bar` LZMA archives and PowerVR PVRTC textures directly from the bundle).
 
 ---
 
 ## 🎮 Status & Playability
 
-**Status: Untested on console** (VPK `01.00`, for the iOS 1.3.7 build)
+**Status: Playable (beta v0.1)** — On physical PS Vita hardware, the intro movie (`Splash.mp4`), menus, and song gameplay all run with OpenAL `.ogg` audio, 4-finger front multitouch, and mapped fret/Star Power buttons (`logs/guitarrocktour_019.log`, 12,963 frames presented without crashing).
 
-The port is built and its data is staged, but it has not been run on a PS Vita yet. The first console run is the next step.
-
-- [x] **Build and data staging**: `build/guitarrocktour.vpk` builds, and `ux0_data/guitarrocktour/` is staged (`rebase.bin`, `binds.bin`, `controls.txt`).
-- [x] **Imports**: every import resolves to an implementation, an auto-generated empty class, a synthesized `NSString` constant, or a logged `unimpl` stub.
-- [ ] **Console boot**: not run yet.
-- [ ] **Graphics, audio, video, touch and controls**: implemented, not yet verified on console.
+- [x] **Mach-O loader & ObjC runtime**: maps `GuitarRockTour` (`0x00001000–0x00220000` → `0x98001000`, `TEXT` `0xB7000` bytes, 2 segments, entry `0x00003C58`) with `12,062` rebase words, `690` import slots (`0` unimplemented imports), `68` CFStrings, `18` game classes (`105` total), and `9` module initializers; `source/patch.c` restores 7 literal-pool constants that heuristic rebasing misidentified. *Verified on console.*
+- [x] **Graphics**: OpenGL ES 1.1 → **vitaGL** (`SOFTFP_ABI=1`). Draws a `320×480` framebuffer rotated to landscape (`PORT_ROTATION 1`, landscape right) and presented at `960×544` (original aspect `816×544` with side bars by default; full screen `960×544` via the options menu). 3D stages, PVRTC textures, note trails, and falling notes render properly. *Verified on console.*
+- [x] **Video**: `Splash.mp4` plays at boot via `MPMoviePlayerController` (`movie.c` / `sceAvPlayer`) and transitions cleanly to the menu. *Verified on console.*
+- [x] **Audio**: plays the 113 bundled `.ogg` music and SFX files (`music_00.ogg`–`music_15.ogg`, `sfx_00.ogg`–`sfx_26.ogg`, etc.) through **OpenAL** (mixer thread pinned to CPU core 2). *Verified on console.*
+- [x] **Touch & Controls**: supports up to **4 simultaneous front-touch fingers** plus **7 mapped physical buttons** (`controls.txt`: 4 frets, Star Power on L/R triggers, Pause on Start) and rear touch quadrants (`REAR_TL`/`REAR_TR`/`REAR_BL`/`REAR_BR`), all remappable via **Select + Start**. *Verified on console.*
+- [x] **Options menu** (**Select + Start**): screen size, filter, MSAA, rotation, V-Sync, CPU/GPU clock, button guide overlay, iPhone profile, and live button remapping saved to `options.txt` and `controls.txt`. *Verified on console.*
+- [x] **Language & Settings saves**: reads the Vita system language (`lang_SP.bar` loaded for Spanish) and reads/writes `ux0:data/guitarrocktour/Documents/setting_data.sav`. *Verified on console.*
+- [x] **Performance**: runs at ~56.6 FPS in menus and ~40–50 FPS during song gameplay (`444/222 MHz`, V-Sync on, triple buffering), with brief drops to ~16–22 FPS while loading `.bar` archives and `.ogg` tracks. *Verified on console.*
+- [ ] **Long-session & career save (`data.sav`)**: `setting_data.sav` is confirmed working on console; full career progression (`data.sav`) persistence across restarts and 30-minute endurance runs still need dedicated testing.
 
 ---
 
@@ -62,82 +56,101 @@ The port is built and its data is staged, but it has not been run on a PS Vita y
 
 | Feature | Status | Notes |
 | :--- | :---: | :--- |
-| Boots to gameplay | 🧪 | Not run on console yet |
-| Graphics / renderer | 🧪 | vitaGL (GLES 1.1 and 2.0 paths in the runtime); PVRTC textures decoded by the game |
-| Audio & music | 🧪 | 113 `.ogg` tracks through OpenAL; not verified on console |
-| Video / cutscenes | 🧪 | `Splash.mp4` via sceAvPlayer, skippable; not verified on console |
-| Physical buttons | 🧪 | Buttons map to screen positions in `controls.txt`; not verified on console |
-| Analog sticks / camera | 🧪 | Accelerometer used as the left stick; not verified on console |
-| Touch screen | 🧪 | The game is touch-driven (fret buttons and strum); not verified on console |
-| Button remapping / port menu | 🧪 | SELECT + START menu (screen filter, size, rotation); not verified on console |
-| Save data | 🧪 | Saved to the iOS Documents folder (`Documents/`); not verified on console |
-| Native trophies | ➖ | No trophies in this port |
-| Languages | 🧪 | Not documented or verified |
-| Performance | 🧪 | Rhythm timing and FPS need measuring on console |
-| Online / IAP / ads | ➖ | Store and DLC purchase classes exist in the binary; no online support is documented <!-- TODO: confirm stub behavior --> |
-| PS TV | 🧪 | Not tested on PS TV |
+| Boots to gameplay | ✅ | Intro movie, menus, song selection, and gameplay verified on hardware |
+| Graphics / renderer | ✅ | vitaGL (GLES 1.1), PVRTC textures, 3D venues, trails and falling notes |
+| Audio & music | ✅ | 113 `.ogg` music and SFX tracks via OpenAL (mixer on core 2) |
+| Video / cutscenes | ✅ | `Splash.mp4` via `sceAvPlayer` (`movie.c`) |
+| Physical buttons | ✅ | 4 frets (`LEFT`, `DOWN`, `CIRCLE`, `CROSS`), Star Power (`L`/`R`), `START` pause |
+| Touch screen | ✅ | 4-finger simultaneous front multitouch + optional rear touch quadrants |
+| Port menu & remapping | ✅ | `SELECT + START` video/performance options & live `controls.txt` remapper |
+| Save data | 🟡 | `Documents/setting_data.sav` verified on console; `data.sav` career persistence pending full test |
+| Native trophies | ➖ | Not implemented |
+| Languages | ✅ | System language auto-detected (e.g. `lang_SP.bar` verified on console) |
+| Performance | ✅ | ~56 FPS menus, ~40–50 FPS in-song (`444/222 MHz`); brief `.bar`/`.ogg` load dips |
+| Online / IAP / ads | ➖ | `IGPInfoSender` and DLC/Store calls are stubbed/bypassed |
+| PS TV | 🧪 | Supported in build (`controls.txt` button mapping); not tested separately on PS TV hardware |
 
-Legend: `✅ Working (verified on console) · 🧪 Implemented, not yet verified on console · 🟡 Partial · ❌ Not working · ➖ Not applicable · ❔ Not documented yet`
+Legend: `✅ Working (verified on console) · 🧪 Implemented, not yet verified on console · 🟡 Partial · ❌ Not working · ➖ Not applicable`
 
 ---
 
 ## 🎯 Controls
 
-The game is driven by touch. Each Vita button taps one point on the screen, set in `ux0:data/guitarrocktour/controls.txt` (coordinates of what is drawn, 480x320 landscape, origin top-left). The file can be edited by FTP without recompiling. Pressing **SELECT + START** opens the port menu, which can also change the rotation.
+The game supports both **4-finger front multitouch** and **physical Vita buttons**. Each button taps a coordinate in `ux0:data/guitarrocktour/controls.txt` (written in the `320×480` native view space so mappings stay aligned across rotations) and can be edited over FTP or remapped live inside the **Select + Start** menu.
 
-| Vita input | Action |
-| :--- | :--- |
-| **Front touchscreen** | Fret buttons and strum (the game's own touch controls) |
-| **Left stick / D-Pad left-right** | Tilt (accelerometer) |
-| **Buttons in `controls.txt`** | Each taps the screen point set for it |
-| **SELECT + START** | Port menu (see below) |
+| Input | Action | Status |
+| :---: | :--- | :---: |
+| **Front Touchscreen** | 4-finger multitouch for frets, strum, and menus | ✅ Working |
+| **D-Pad Left** | Fret 1 — Green `(40, 445)` | ✅ Working |
+| **D-Pad Down** | Fret 2 — Red `(120, 445)` | ✅ Working |
+| **Circle (●)** | Fret 3 — Yellow `(200, 445)` | ✅ Working |
+| **Cross (✖)** | Fret 4 — Blue `(280, 445)` | ✅ Working |
+| **L Trigger / R Trigger** | Star Power `(240, 70)` | ✅ Working |
+| **Start** | In-game Pause `(295, 25)` (triggers on release) | ✅ Working |
+| **Select + Start** | Open Port Options & Controls menu | ✅ Working |
 
-### ⚙️ Options
+> [!TIP]
+> Available button tokens for `controls.txt` and the in-game remapper: `CROSS`, `CIRCLE`, `SQUARE`, `TRIANGLE`, `LTRIGGER`, `RTRIGGER`, `START`, `SELECT`, `UP`, `DOWN`, `LEFT`, `RIGHT`, and rear touchpad quadrants `REAR_TL`, `REAR_TR`, `REAR_BL`, `REAR_BR`.
 
-The port menu is opened with **SELECT + START**. Settings are saved to `ux0:data/guitarrocktour/options.txt`. The port menu changes the screen filter, screen size and rotation (see `source/options.c`). <!-- TODO: list every option and its values from `source/options.c`. -->
+### Options menu (Select + Start)
+
+Hold **Select + Start** at any time to open the overlay panel. **Up/Down** selects a row, **Left/Right** or **Cross** changes the value, and **Circle** or **Start** saves to `ux0:data/guitarrocktour/options.txt` and `controls.txt`.
+
+| Row | Values | Notes |
+| :--- | :--- | :--- |
+| **Screen size** | `ORIGINAL ASPECT` · `FULL SCREEN` | Default: `ORIGINAL ASPECT` (`816×544` with side bars). `FULL SCREEN` stretches to `960×544`. |
+| **Screen filter** | `BILINEAR (SMOOTH)` · `SHARP BILINEAR` | Default: `SHARP BILINEAR`. |
+| **Anti-aliasing (MSAA)** | `OFF` · `2X` · `4X` | Default: `OFF`. Applies after restarting the game. |
+| **Rotation** | `NONE` · `LANDSCAPE RIGHT` · `LANDSCAPE LEFT` | Default: `LANDSCAPE RIGHT` (`1`). |
+| **FPS / V-Sync** | `VSYNC (LOCKED)` · `UNCAPPED (FAST)` | Default: `VSYNC (LOCKED)`. |
+| **CPU / GPU clock** | `444/222 MHz (MAX)` · `333/166 MHz (BALANCED)` | Default: `444/222 MHz (MAX)`. |
+| **Button guide** | `HIDDEN` · `SHOWN (VITA OVERLAY)` | Default: `HIDDEN`. Draws button markers at mapped coordinates. |
+| **iPhone profile** | `IPHONE 2G` · `IPHONE 3G` · `IPOD TOUCH 2G` · `IPHONE 3GS` · `IPOD TOUCH 3G` | Default: `IPHONE 3GS` (`iPhone2,1`). Applies after restarting the game. |
+| **Controls** | Any token listed above | One row per mapped action in `controls.txt`. |
+
+Hand-editable keys in `ux0:data/guitarrocktour/options.txt`: `filter=bilinear|sharp`, `msaa=0|2|4`, `rotation=0|1|2`, `stretch=0|1`, `vsync=0|1`, `clock=0|1`, `guide=0|1`, `device=iPhone1,1|iPhone1,2|iPod2,1|iPhone2,1|iPod3,1`.
 
 ---
 
 ## 📋 Prerequisites
 
-To run this port on your PS Vita or PS TV, you will need:
-
-1. A PS Vita / PS TV console running Custom Firmware (**Enso 3.60 / 3.65** recommended).
-2. **`kubridge.skprx`** in `ur0:tai/config.txt` under `*KERNEL`.
-3. **`libshacccg.suprx`** in `ur0:data/` (extract it with [ShaRKBR33D](https://github.com/OsirizX/ShaRKBR33D)).
-4. A legally obtained, **decrypted** (`cryptid 0`) copy of **Guitar Rock Tour 1.3.7** for iOS (`.ipa`).
+1. **CFW & Plugins**: PS Vita / PS TV on Custom Firmware (**Enso 3.60 / 3.65** recommended) with `kubridge.skprx` under `*KERNEL` in `ur0:tai/config.txt`:
+   ```ini
+   *KERNEL
+   ur0:tai/kubridge.skprx
+   ```
+2. **Shader Compiler**: `libshacccg.suprx` in `ur0:data/` (extract it with [ShaRKBR33D](https://github.com/OsirizX/ShaRKBR33D)).
+3. **Game Files**: a legally obtained, **decrypted** (`cryptid 0`) copy of **Guitar Rock Tour v1.3.7** for iOS (`.ipa`). Open it as a ZIP and extract `Payload/GuitarRockTour.app/`. Run `tools/stage_data.sh` on a PC (see [Building from Source](#-building-from-source)) to stage the bundle and generate `rebase.bin` and `binds.bin`. Other versions will not match the generated tables or literal patches.
 
 ---
 
 ## 📦 Installation
 
-1. Install `build/guitarrocktour.vpk` (Title ID `PSVGRT001`) on your console with **VitaShell**.
-2. Prepare the data on your computer with `tools/stage_data.sh path/to/X.app`. It builds `ux0_data/guitarrocktour/`.
-3. Copy the staged data to `ux0:data/guitarrocktour/`, for example with `python3 -I tools/deploy_data.py` (FTP to VitaShell).
-4. Launch **Guitar Rock Tour** from the LiveArea.
-
-### Final File Structure in `ux0:data/guitarrocktour/`
-
-```text
-ux0:data/guitarrocktour/
-├── game_app/         <- contents of the .app bundle (executable `GuitarRockTour`, .bar packs, .ogg tracks)
-├── rebase.bin        <- rebase table generated by tools/ios_prep.py
-├── binds.bin         <- import slots generated by tools/ios_prep.py
-├── controls.txt      <- button screen positions (see Controls)
-├── Documents/        <- iOS Documents folder (save data)
-├── options.txt       <- created by the port menu
-└── logs/             <- runtime logs (guitarrocktour_NNN.log)
-```
+1. **Stage and copy the data** to `ux0:data/guitarrocktour/` (over USB or VitaShell FTP via `python3 -I tools/deploy_data.py`):
+   ```text
+   ux0:data/guitarrocktour/
+   ├── game_app/         <- contents of Payload/GuitarRockTour.app/ (executable, .bar packs, .ogg tracks)
+   ├── rebase.bin        <- relocation table generated by tools/ios_prep.py
+   ├── binds.bin         <- import table generated by tools/ios_prep.py
+   ├── nib.txt           <- precompiled MainWindow nib (if present)
+   ├── nibs/             <- precompiled view-controller nibs (if present)
+   ├── controls.txt      <- 7-button -> touch mapping (editable without recompiling)
+   ├── options.txt       <- created automatically by the Select + Start options menu
+   ├── Documents/        <- created automatically — save data (setting_data.sav, data.sav)
+   └── logs/             <- created automatically — guitarrocktour_NNN.log, one per run
+   ```
+2. **Install VPK**: install `guitarrocktour.vpk` (Title ID `PSVGRT001`, version `01.00`) with **VitaShell**.
+3. **Launch** *Guitar Rock Tour* from the LiveArea.
 
 ---
 
 ## 🐛 Known Issues
 
-- **Not run on console yet**: the first console run is still pending, so boot, graphics and audio are unverified.
-- **Rhythm timing**: audio/video sync and touch latency matter for a rhythm game and must be measured on console.
-- **Fret button positions**: the coordinates in `controls.txt` must be calibrated from a screenshot of the real screen.
-- **Rotation**: `Info.plist` declares no orientation; the default landscape rotation must be verified on console.
-- **Logs and crash dumps**: run `python3 -I tools/deploy_data.py --logs` to fetch `logs/guitarrocktour_NNN.log` and crash dumps (`.psp2dmp`, written by the system to `ux0:data/`).
+- **Loading frame drops**: brief FPS drops to ~16–22 FPS occur while decompressing `.bar` character/animation archives and opening `.ogg` tracks before a song starts.
+- **Original aspect vs. full screen**: by default (`PORT_STRETCH 0`), the `320×480` image rotated to landscape renders at `816×544` with 72 px side bars on each side; switch **Screen size** to `FULL SCREEN` (`960×544`) in **Select + Start** if you prefer stretched widescreen.
+- **Career save (`data.sav`) & PS TV**: `setting_data.sav` is verified on console, while full career progression (`data.sav`) across restarts and standalone PS TV testing are not yet verified.
+- **Online / DLC features disabled**: `IGPInfoSender` and Store/DLC network calls are stubbed/bypassed (`+[NSData dataWithContentsOfURL:]` is unimplemented).
+- **Logs and crash dumps**: runtime logs are written to `ux0:data/guitarrocktour/logs/guitarrocktour_NNN.log`; system crash dumps (`.psp2dmp`) are written to `ux0:data/` (not inside the game folder).
 
 ---
 
@@ -145,52 +158,53 @@ ux0:data/guitarrocktour/
 
 ### Prerequisites
 
-- [VitaSDK](https://vitasdk.org/) (`$VITASDK`) with `vitaGL` (vendored in `vendor/vitaGL`, built with `SOFTFP_ABI=1`).
-- CMake 3.14+, Python 3 (for the tools), `ffmpeg` if the audio conversion step is used.
-- The decrypted `.app` bundle (never committed).
+- [VitaSDK](https://vitasdk.org/) (`$VITASDK`, softfp) with `vitashark`, `openal`, `vorbis`/`ogg`, `mathneon`, `freetype`, `libpng`, `zlib`, `bzip2`, and `kubridge`. `vitaGL` is vendored in `vendor/vitaGL/` and built automatically with `SOFTFP_ABI=1`.
+- CMake 3.14+, Python 3 (for the tools), `ffmpeg` (if staging an app that requires audio conversion).
+- The decrypted `Payload/GuitarRockTour.app` folder linked as `game_app` in the repo root (never committed).
 
 ### Compilation Commands
 
 ```bash
-git clone <!-- TODO: repository URL; this repository has no git origin remote -->
-cd guitarrocktour-iOS-vita
+git clone https://github.com/MetalSyntax/Guitar-Rock-Tour-iOS-vita.git
+cd Guitar-Rock-Tour-iOS-vita
+ln -s /path/to/Payload/GuitarRockTour.app game_app
 
-# Stage the console data (bundle, rebase.bin, binds.bin)
-tools/stage_data.sh path/to/X.app
+# Stage console data into ux0_data/guitarrocktour/
+# (copies the bundle and generates rebase.bin / binds.bin / nib.txt)
+tools/stage_data.sh
 
-# Configure and build the VPK
-cmake -B build
+# Build eboot.bin and guitarrocktour.vpk
+export VITASDK=$HOME/vitasdk
+cmake -S . -B build
 cmake --build build
 ```
 
-This produces `build/guitarrocktour.vpk` (and `build/eboot.bin`).
+This produces `build/guitarrocktour.vpk` and `build/eboot.bin`.
 
-### Deploy & Debug
+### Deploy & Debug (over VitaShell FTP)
 
 ```bash
 python3 -I tools/deploy_data.py          # incremental upload of ux0_data/guitarrocktour/
-python3 -I tools/deploy_data.py --logs   # fetch logs and crash dumps into ./logs/
+python3 -I tools/deploy_data.py --logs   # fetch logs and .psp2dmp crash dumps into ./logs/
 ```
 
-Architecture and progress notes: [`PORTING_PLAN.md`](PORTING_PLAN.md) and [`port_progress.md`](port_progress.md).
+A crash PC in `0x98xxxxxx` minus `0x98000000` is the Mach-O virtual address: annotate it with `python3 -I tools/annotate.py`. Architecture and progress notes: [`PORTING_PLAN.md`](PORTING_PLAN.md) and [`port_progress.md`](port_progress.md).
 
 ---
 
 ## 📁 Project Structure
 
-- `source/`: Loader and runtime: `macho.c` (Mach-O loader), `asm.S` (guest call glue), `objc.c` / `foundation.c` / `uikit.c` (Objective-C and UIKit shims), `gles.c` (GLES on vitaGL), `audio.c` / `openal.c` / `coreaudio.c` (audio), `movie.c` (video), `options.c` (port menu), `input.c` (touch and buttons), `port_config.h` and `patch.c` (game-specific settings and patches).
-- `tools/`: `stage_data.sh`, `deploy_data.py`, `ios_prep.py`, `macho_prep.py`, `annotate.py`, `cgbi_check.py`, `gen_cxx.py`, `nib_prep.py`, `printf_check.py`, `sync_runtime.sh`, `controls.example.txt`.
-- `extras/livearea/`: LiveArea assets (`icon0.png`, `pic0.png`, `startup.png`, `bg0.png`, `template.xml`).
-- `vendor/vitaGL/`: vitaGL built from source.
-- `docs/`: generated reports (`macho_report.txt`).
-- `PORTING_PLAN.md`: Living plan and engine findings.
-- `port_progress.md`: Progress log and the console test checklist.
+- `source/`: Mach-O loader (`macho.c`, `asm.S`), Objective-C / Foundation / UIKit shims (`objc.c`, `foundation.c`, `uikit.c`, `ios5.c`), vitaGL renderer (`gles.c`), OpenAL / audio / video (`openal.c`, `audio.c`, `coreaudio.c`, `movie.c`), input & options (`input.c`, `options.c`), and game-specific configuration/patches (`port_config.h`, `patch.c`).
+- `tools/`: `stage_data.sh`, `ios_prep.py` (`rebase.bin` and `binds.bin`), `nib_prep.py`, `deploy_data.py`, `annotate.py`, `sync_runtime.sh`.
+- `vendor/vitaGL/`: vendored vitaGL built from source.
+- `extras/livearea/`: LiveArea assets (`icon0.png`, `pic0.png`, `bg0.png`, `startup.png`, `template.xml`).
+- `PORTING_PLAN.md` & `port_progress.md`: porting plan and console testing log.
 
 ---
 
 ## 📜 Disclaimer
 
-**Guitar Rock Tour** is a trademark of **Gameloft**. The work presented in this repository is unofficial and is not produced, endorsed, or sanctioned by Gameloft or any affiliated entities.
+**Guitar Rock Tour** is a registered trademark of **Gameloft**. The work presented in this repository is unofficial and is not produced, endorsed, or sanctioned by Gameloft or any affiliated entities.
 
 This software does NOT contain original game code, binaries, copyrighted graphics, or game assets. The authors do not promote or condone piracy in any way. To play, you must provide your own legally obtained, **decrypted** copy of the iOS `.ipa`.
 
@@ -219,15 +233,16 @@ This project is **free** and will stay free. If you enjoy it, a tip from **$1** 
 
 ## 👥 Credits
 
-- **Gameloft:** Original developer and publisher of *Guitar Rock Tour*.
-- **Wonder Diaz:** This port.
-- **Rinnegatamante:** For [`vitaGL`](https://github.com/Rinnegatamante/vitaGL) and continued support to the PS Vita porting scene.
-- **TheFloW:** For `kubridge` and foundational techniques for loading executables on PS Vita.
-- **OsirizX:** For [ShaRKBR33D](https://github.com/OsirizX/ShaRKBR33D).
+- **Guitar Rock Tour** is intellectual property of **Gameloft**.
+- **vitaGL** graphics library by [Rinnegatamante](https://github.com/Rinnegatamante/vitaGL).
+- **kubridge** plugin by [Bythos](https://github.com/bythos14/kubridge).
+- **OpenAL Soft**, **libvorbis**, **libogg**, **FreeType**, **libpng**, **zlib**, and **bzip2** projects.
+- **ShaRKBR33D** by [OsirizX](https://github.com/OsirizX/ShaRKBR33D).
+- The **iOS Mach-O loader** and shared runtime are based on [`ios-loader-boilerplate`](https://github.com/MetalSyntax/ios-loader-boilerplate), [`Inotia2-vita`](https://github.com/MetalSyntax/Inotia2-vita), [`HAWX-vita`](https://github.com/MetalSyntax/HAWX-vita), and [`PES-2011-iOS-vita`](https://github.com/MetalSyntax/PES-2011-iOS-vita).
 - Special thanks to the PS Vita homebrew and porting community.
 
 ---
 
 ## 📄 License
 
-<!-- TODO: no LICENSE file in this repository. Confirm the license of the loader code before publishing a release. -->
+The loader and runtime wrapper code follow the MIT-licensed PS Vita loader framework (see the upstream loader repositories in [Credits](#-credits)). The original game, its assets, and its executable are not distributed with this project.

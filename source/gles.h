@@ -14,4 +14,5 @@ int gles_in_race(void);                    // el último frame dibujó la carrer
 int gles_rotation(void);                   // 0 sin girar, 1 landscape-right, 2 landscape-left
 void gles_dest_rect(int *x, int *y, int *w, int *h);
 uint32_t gles_get_draw_calls(void);
+void gles_arm_ingame_trace(void);
 int ime_active(void);
