@@ -269,3 +269,15 @@ This project is **free** and will stay free. If you enjoy it, a tip from **$1** 
 ## 📄 License
 
 The loader and runtime wrapper code follow the MIT-licensed PS Vita loader framework (see the upstream loader repositories in [Credits](#-credits)). The original game, its assets, and its executable are not distributed with this project.
+
+---
+
+## 🐛 Reporting Bugs & Crashes
+
+If you run into a crash, freeze, or graphical/audio glitch, please open an issue on [GitHub Issues](https://github.com/MetalSyntax/Guitar-Rock-Tour-iOS-vita/issues) with:
+
+1. Your PS Vita / PS TV model, firmware/CFW version (e.g. Enso 3.60 / 3.65), and `kubridge` version.
+2. Steps to reproduce the issue (which song, menu, or option triggered it).
+3. The latest log file from `ux0:data/guitarrocktour/logs/` (`guitarrocktour_NNN.log`).
+4. Any crash dump (`ux0:data/psp2core-*.psp2dmp`, including `GPUCRASH` dumps) if the system generated one.
+

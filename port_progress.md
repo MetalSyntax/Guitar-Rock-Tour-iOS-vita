@@ -64,3 +64,19 @@
 
 ### Pendiente
 - Compilar (`cmake --build build -j4`), reinstalar VPK y validar fluidez en consola.
+
+## 2026-11-30 — Corrección de `GPUCRASH` (SGX543)
+
+### Diagnóstico (`guitarrocktour_020.log` y `guitarrocktour-psp2core-1796058083-GPUCRASH.psp2dmp`)
+- Tras desactivar `PORT_GL_DIAG` y limitar `wait` en `ui_runloop_tick()`, el hilo principal pasó a enviar frames más rápido que VSync (`swap` subió de `0.1 ms` en `019.log` a `5.6–7.2 ms` en `020.log`), saturando la cola de `sceGxmDisplayQueueAddEntry` con **3 frames simultáneos en vuelo** por `vglUseTripleBuffering(GL_TRUE)` (`displayQueueMaxPendingCount = 2`, pool circular dividido en 3 bloques de `10.67 MB` en lugar de 2 de `16 MB`, y 6 MB de CDRAM en superficies de display).
+- La saturación de la cola + el giro cada `2 ms` del bucle principal provocaron el fallo de GPU (`appmgr_aborthandler.c(793) render gpu crash`, registros `0x412c=0x20000000`, `0x4130=0x00004000`, `0x4150=0x50505050`).
+
+### Corrección aplicada
+- **`CMakeLists.txt`**: añadido `SINGLE_THREADED_GC=1` a `VITAGL_MAKE_FLAGS_STR` para sincronizar el recolector de basura de `vitaGL` con el hilo principal y eliminar la data race de `gc_thread` sobre `frame_purge_list`/`frame_purge_idx`/`frame_elem_purge_idx` en transiciones de canción/escena (`021.log` + `guitarrocktour-psp2core-1796060185-GPUCRASH.psp2dmp`).
+- **`vendor/vitaGL/source/utils/gpu_utils.h`**: en `gpu_free_texture()`, restablecido `tex->gxm_tex = texture_slots[0].gxm_tex` tras liberar los datos para evitar punteros colgantes en texturas `TEX_UNUSED`.
+- **`vendor/vitaGL/source/ffp.c`**: en `_glDrawArrays_FixedFunctionIMPL`, `_glMultiDrawArrays_FixedFunctionIMPL`, `_glDrawElements_FixedFunctionIMPL` y `glEnd()`, añadida la guarda `if (tex->status != TEX_VALID) tex = &texture_slots[0];` antes de `sceGxmSetFragmentTexture()`.
+- **`source/gles.c`**: mantenido `vglUseTripleBuffering(GL_FALSE)`, añadidas guardas `count <= 0` / `(!idx && !bound_element_buffer)` en `g_glDrawArrays`/`g_glDrawElements`, `w <= 0 || h <= 0` en `g_glTexImage2D`/`g_glCompressedTexImage2D` (necesarias bajo `NO_DEBUG=1`), y corregido el orden de `glActiveTexture(GL_TEXTURE0)` antes de consultar `GL_TEXTURE_2D` en `gles_present()`.
+- **`source/uikit.c`**: eliminado el límite artificial `wait > 0.002` en `ui_runloop_tick()`.
+
+### Pendiente
+- Compilar (`cmake --build build -j4`), reinstalar VPK y probar en consola.

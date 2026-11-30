@@ -608,6 +608,8 @@ static int hud_draw(GLenum mode, GLsizei count, GLenum type, const void *idx) {
 }
 
 static void g_glDrawArrays(GLenum mode, GLint first, GLsizei count) {
+    if (count <= 0)
+        return;
     trace_draw("DrawArrays", mode, count, first);
     draw_calls++;
     PROF(P_CONV, convert_fixed(first, first + count));
@@ -619,6 +621,8 @@ static void g_glDrawArrays(GLenum mode, GLint first, GLsizei count) {
 }
 
 static void g_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *idx) {
+    if (count <= 0 || (!idx && !bound_element_buffer))
+        return;
     trace_draw("DrawElements", mode, count, 0);
     draw_calls++;
     if (gles_api == 2 && hud_draw(mode, count, type, idx))
@@ -1235,7 +1239,7 @@ void gles_set_size(int w, int h) {
 }
 
 void gles_init(void) {
-    vglUseTripleBuffering(GL_TRUE);
+    vglUseTripleBuffering(GL_FALSE);
     options_load(); // MSAA se fija acá (vitaGL lo aplica a la pantalla y a todos los FBO)
     vglSetShaderCachePath("ux0:data/shader_cache/" PORT_SLUG "-sem2");
     vglInitExtended(0, SCR_W, SCR_H, GLES_POOL_MB * 1024 * 1024, options_msaa_mode());
@@ -1289,6 +1293,8 @@ static void record_tex_sample(GLint tid, GLsizei w, GLsizei h, GLenum fmt, GLenu
 }
 static void g_glTexImage2D(GLenum t, GLint lv, GLint ifmt, GLsizei w, GLsizei h, GLint b, GLenum fmt, GLenum ty,
                            const void *px) {
+    if (w <= 0 || h <= 0)
+        return;
     PROF(P_TEX, glTexImage2D(t, lv, ifmt, w, h, b, fmt, ty, px));
     ui_loading_tick();
 #if PORT_GL_DIAG
@@ -1327,6 +1333,8 @@ static void g_glTexSubImage2D(GLenum t, GLint lv, GLint x, GLint y, GLsizei w, G
 }
 static void g_glCompressedTexImage2D(GLenum t, GLint lv, GLint ifmt, GLsizei w, GLsizei h, GLint b, GLsizei sz,
                                      const void *px) {
+    if (w <= 0 || h <= 0)
+        return;
     PROF(P_TEX, glCompressedTexImage2D(t, lv, ifmt, w, h, b, sz, px));
     ui_loading_tick();
 #if PORT_GL_DIAG
@@ -1534,11 +1542,12 @@ void gles_present(void) {
     enum { NCAPS = sizeof(caps) / sizeof(caps[0]) };
     GLboolean on[NCAPS], tca, va, ca, na;
     GLint tex, mode, active, vp[4];
-    for (int i = 0; i < NCAPS; i++)
+    for (int i = 0; i < NCAPS - 1; i++)
         on[i] = glIsEnabled(caps[i]);
     glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
     glActiveTexture(GL_TEXTURE0);
     glClientActiveTexture(GL_TEXTURE0);
+    on[NCAPS - 1] = glIsEnabled(GL_TEXTURE_2D);
     tca = glIsEnabled(GL_TEXTURE_COORD_ARRAY);
     va = glIsEnabled(GL_VERTEX_ARRAY);
     ca = glIsEnabled(GL_COLOR_ARRAY);

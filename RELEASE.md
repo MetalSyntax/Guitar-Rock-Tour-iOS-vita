@@ -49,4 +49,15 @@ The Mach-O loader maps the 32-bit ARMv6 iOS executable at a fixed slide (`0x9800
 - **Career save (`data.sav`) & PS TV**: `setting_data.sav` is verified on console, while full career progression (`data.sav`) across restarts and standalone PS TV runs remain unverified.
 - **Online / DLC features disabled**: `IGPInfoSender` and Store/DLC calls are stubbed/bypassed.
 
+## 🐛 Reporting Bugs & Crashes
+
+If you run into a crash, freeze, or graphical/audio glitch, please open an issue on [GitHub Issues](https://github.com/MetalSyntax/Guitar-Rock-Tour-iOS-vita/issues) with:
+
+1. Your PS Vita / PS TV model, firmware/CFW version (e.g. Enso 3.60 / 3.65), and `kubridge` version.
+2. Steps to reproduce the issue (which song, menu, or option triggered it).
+3. The latest log file from `ux0:data/guitarrocktour/logs/` (`guitarrocktour_NNN.log`).
+4. Any crash dump (`ux0:data/psp2core-*.psp2dmp`, including `GPUCRASH` dumps) if the system generated one.
+
+---
+
 Installation and build instructions: see [README.md](README.md).
